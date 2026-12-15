@@ -1,0 +1,10 @@
+      0 [main] bash 2006 dofork: child -1 - forked process 4404 died unexpectedly, retry 0, exit code 0x5, errno 11
+D:\Programs\WorkBuddy\versions\5.12.3\resources\app.asar.unpacked\cli\vendor\sandbox-center-runtime-kit\shim\shell-runtime-bash-env.sh: fork: retry: Resource temporarily unavailable
+1014230 [main] bash 2006 dofork: child -1 - forked process 10516 died unexpectedly, retry 0, exit code 0x5, errno 11
+D:\Programs\WorkBuddy\versions\5.12.3\resources\app.asar.unpacked\cli\vendor\sandbox-center-runtime-kit\shim\shell-runtime-bash-env.sh: fork: retry: Resource temporarily unavailable
+3032199 [main] bash 2006 dofork: child -1 - forked process 6772 died unexpectedly, retry 0, exit code 0x5, errno 11
+D:\Programs\WorkBuddy\versions\5.12.3\resources\app.asar.unpacked\cli\vendor\sandbox-center-runtime-kit\shim\shell-runtime-bash-env.sh: fork: retry: Resource temporarily unavailable
+7050172 [main] bash 2006 dofork: child -1 - forked process 34032 died unexpectedly, retry 0, exit code 0x5, errno 11
+D:\Programs\WorkBuddy\versions\5.12.3\resources\app.asar.unpacked\cli\vendor\sandbox-center-runtime-kit\shim\shell-runtime-bash-env.sh: fork: retry: Resource temporarily unavailable
+15082135 [main] bash 2006 dofork: child -1 - forked process 15844 died unexpectedly, retry 0, exit code 0x5, errno 11
+D:\Programs\WorkBuddy\versions\5.12.3\resources\app.asar.unpacked\cli\vendor\sandbox-center-runtime-kit\shim\shell-runtime-bash-env.sh: fork: Resource temporarily unavailable
