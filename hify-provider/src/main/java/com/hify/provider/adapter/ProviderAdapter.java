@@ -3,6 +3,8 @@ package com.hify.provider.adapter;
 import com.hify.provider.dto.ChatRequest;
 import com.hify.provider.dto.ChatResponse;
 import com.hify.provider.dto.ConnectionTestResult;
+import com.hify.provider.dto.EmbeddingRequest;
+import com.hify.provider.dto.EmbeddingResponse;
 import com.hify.provider.entity.Provider;
 import okhttp3.OkHttpClient;
 
@@ -32,4 +34,12 @@ public interface ProviderAdapter {
      * 流结束后返回完整的 ChatResponse（含 finishReason 和 token 统计）。
      */
     ChatResponse streamChat(Provider provider, ChatRequest request, Consumer<String> onChunk);
+
+    /**
+     * 文本向量化（Embedding）。
+     * 默认不支持，仅实现 OpenAI 兼容 /embeddings 的供应商覆写此方法。
+     */
+    default EmbeddingResponse embed(Provider provider, EmbeddingRequest request) {
+        throw new UnsupportedOperationException("供应商 " + provider.getType() + " 不支持文本向量化");
+    }
 }

@@ -43,11 +43,11 @@ spring:
           max-wait: -1ms
 
   pgvector:
-    host: ${PGVECTOR_HOST:}
+    host: ${PGVECTOR_HOST:localhost}
     port: ${PGVECTOR_PORT:5432}
     database: ${PGVECTOR_DB:hify}
-    username: ${PGVECTOR_USERNAME:}
-    password: ${PGVECTOR_PASSWORD:}
+    username: ${PGVECTOR_USERNAME:postgres}
+    password: ${PGVECTOR_PASSWORD:123456}
 
 resilience4j:
   circuitbreaker:
@@ -87,7 +87,18 @@ mybatis-plus:
       logic-delete-value: 1
       logic-not-delete-value: 0
 
-# 关闭健康检查定时任务（无需每分钟跑）
 hify:
+  # 关闭健康检查定时任务（无需每分钟跑）
   health-check:
     enabled: false
+  # 知识库向量化（配置存于 provider/model_config 表，此处仅指定用哪个模型配置）
+  embedding:
+    # data-embedding.sql 执行后查出的 model_config.id
+    model-config-id: ${EMBEDDING_MODEL_CONFIG_ID:2}
+    # 输出维度，须与 pgvector 建表的 vector(N) 一致，且 ≤2000 才能建 HNSW 索引
+    dimensions: ${EMBEDDING_DIMENSIONS:1024}
+    # 分片目标 token 数 / 相邻重叠 token 数
+    chunk-tokens: ${EMBEDDING_CHUNK_TOKENS:500}
+    chunk-overlap: ${EMBEDDING_CHUNK_OVERLAP:80}
+    # 单次 embedding 请求提交的分片数（百炼 text-embedding-v4 上限 10）
+    batch-size: ${EMBEDDING_BATCH_SIZE:10}

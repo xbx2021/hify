@@ -1,7 +1,6 @@
 package com.hify.knowledge.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.hify.common.dto.PageResult;
 import com.hify.common.dto.Result;
@@ -13,19 +12,28 @@ import com.hify.knowledge.entity.KnowledgeBase;
 import com.hify.knowledge.mapper.DocumentMapper;
 import com.hify.knowledge.mapper.KnowledgeBaseMapper;
 import com.hify.knowledge.service.KnowledgeService;
-import lombok.RequiredArgsConstructor;
+import com.hify.knowledge.store.ChunkRecord;
+import com.hify.knowledge.store.ChunkStore;
+import com.hify.knowledge.util.TextSplitter;
+import com.hify.provider.adapter.ProviderAdapter;
+import com.hify.provider.adapter.ProviderAdapterFactory;
+import com.hify.provider.dto.EmbeddingRequest;
+import com.hify.provider.dto.EmbeddingResponse;
+import com.hify.provider.entity.ModelConfig;
+import com.hify.provider.entity.Provider;
+import com.hify.provider.mapper.ModelConfigMapper;
+import com.hify.provider.mapper.ProviderMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Random;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.stream.Collectors;
@@ -37,20 +45,45 @@ public class KnowledgeServiceImpl implements KnowledgeService {
     private final KnowledgeBaseMapper kbMapper;
     private final DocumentMapper documentMapper;
     private final Executor asyncExecutor;
+    private final ChunkStore chunkStore;
+    private final ProviderAdapterFactory adapterFactory;
+    private final ModelConfigMapper modelConfigMapper;
+    private final ProviderMapper providerMapper;
 
-    // Mock chunk 存储（替代 pgvector）
-    private static final ConcurrentHashMap<Long, List<ChunkVO>> MOCK_CHUNKS = new ConcurrentHashMap<>();
-    // 暂存原始文件内容，processDocument 后清除
+    /** 暂存原始文件内容，processDocument 后清除（进程内中转，重启丢失） */
     private static final ConcurrentHashMap<Long, String> DOC_RAW_TEXT = new ConcurrentHashMap<>();
     private static final List<String> ALLOWED_TYPES = Arrays.asList("txt", "md", "pdf");
     private static final long MAX_SIZE = 10 * 1024 * 1024L; // 10MB
 
+    @Value("${hify.embedding.model-config-id}")
+    private Long embeddingModelConfigId;
+
+    @Value("${hify.embedding.dimensions:1024}")
+    private int dimensions;
+
+    @Value("${hify.embedding.chunk-tokens:500}")
+    private int chunkTokens;
+
+    @Value("${hify.embedding.chunk-overlap:80}")
+    private int chunkOverlap;
+
+    @Value("${hify.embedding.batch-size:10}")
+    private int batchSize;
+
     public KnowledgeServiceImpl(KnowledgeBaseMapper kbMapper,
                                 DocumentMapper documentMapper,
-                                @Qualifier("asyncExecutor") Executor asyncExecutor) {
+                                @Qualifier("asyncExecutor") Executor asyncExecutor,
+                                ChunkStore chunkStore,
+                                ProviderAdapterFactory adapterFactory,
+                                ModelConfigMapper modelConfigMapper,
+                                ProviderMapper providerMapper) {
         this.kbMapper = kbMapper;
         this.documentMapper = documentMapper;
         this.asyncExecutor = asyncExecutor;
+        this.chunkStore = chunkStore;
+        this.adapterFactory = adapterFactory;
+        this.modelConfigMapper = modelConfigMapper;
+        this.providerMapper = providerMapper;
     }
 
     // ── 知识库 CRUD ───────────────────────────────────────────
@@ -96,13 +129,14 @@ public class KnowledgeServiceImpl implements KnowledgeService {
     @Transactional
     public void deleteKb(Long id) {
         getKbOrThrow(id);
-        // 逻辑删除下属文档
+        // 逻辑删除下属文档，并清理向量库分片
         List<Document> docs = documentMapper.selectList(
             new LambdaQueryWrapper<Document>().eq(Document::getKnowledgeBaseId, id));
         for (Document doc : docs) {
-            MOCK_CHUNKS.remove(doc.getId());
+            chunkStore.deleteByDocumentId(doc.getId());
             documentMapper.deleteById(doc.getId());
         }
+        chunkStore.deleteByKnowledgeBaseId(id);
         kbMapper.deleteById(id);
     }
 
@@ -130,7 +164,7 @@ public class KnowledgeServiceImpl implements KnowledgeService {
             if ("txt".equals(ext) || "md".equals(ext)) {
                 rawText = new String(file.getBytes(), java.nio.charset.StandardCharsets.UTF_8);
             } else {
-                rawText = "[PDF 文件：" + originalName + "，Mock 模式暂不解析 PDF 内容]";
+                rawText = "[PDF 文件：" + originalName + "，暂未解析 PDF 内容]";
             }
         } catch (IOException e) {
             log.warn("读取文件内容失败: {}", e.getMessage());
@@ -181,7 +215,7 @@ public class KnowledgeServiceImpl implements KnowledgeService {
     public List<ChunkVO> getChunks(Long documentId) {
         Document doc = documentMapper.selectById(documentId);
         if (doc == null) throw new BizException(ErrorCode.DOCUMENT_NOT_FOUND);
-        return MOCK_CHUNKS.getOrDefault(documentId, List.of());
+        return chunkStore.getByDocumentId(documentId);
     }
 
     @Override
@@ -189,86 +223,62 @@ public class KnowledgeServiceImpl implements KnowledgeService {
     public void deleteDocument(Long id) {
         Document doc = documentMapper.selectById(id);
         if (doc == null) throw new BizException(ErrorCode.DOCUMENT_NOT_FOUND);
-        MOCK_CHUNKS.remove(id);
+        chunkStore.deleteByDocumentId(id);
         documentMapper.deleteById(id);
     }
 
-    // ── RAG 检索（Mock）──────────────────────────────────────
+    // ── RAG 检索 ──────────────────────────────────────────────
 
     @Override
     public List<ChunkVO> searchChunks(Long knowledgeBaseId, String query, int topK) {
-        // Mock 实现：收集该知识库下所有 DONE 文档的 chunk，取前 topK 条返回
-        // 真实实现应调用 Embedding API + pgvector 相似度查询
-        List<Document> docs = documentMapper.selectList(
-            new LambdaQueryWrapper<Document>()
-                .eq(Document::getKnowledgeBaseId, knowledgeBaseId)
-                .eq(Document::getStatus, "DONE"));
-
-        List<ChunkVO> all = new ArrayList<>();
-        for (Document doc : docs) {
-            List<ChunkVO> chunks = MOCK_CHUNKS.getOrDefault(doc.getId(), List.of());
-            all.addAll(chunks);
+        if (query == null || query.isBlank()) {
+            return List.of();
         }
-
-        // Mock 相似度：随机打乱后取前 topK（真实场景是按向量余弦距离排序）
-        java.util.Collections.shuffle(all, new Random(query.hashCode()));
-        List<ChunkVO> result = all.stream().limit(topK).toList();
-        log.info("RAG mock 检索 kbId={} query='{}' 命中 {}/{} 条", knowledgeBaseId, query, result.size(), all.size());
+        float[] queryVector = embedTexts(List.of(query)).get(0);
+        List<ChunkVO> result = chunkStore.search(knowledgeBaseId, queryVector, topK);
+        log.info("RAG 检索 kbId={} query='{}' 命中 {}/{} 条",
+                knowledgeBaseId, query, result.size(), topK);
         return result;
     }
 
-    // ── 管线处理（Mock）──────────────────────────────────────
+    // ── 管线处理 ─────────────────────────────────────────────
 
     private void processDocument(Long documentId) {
         Document doc = documentMapper.selectById(documentId);
         if (doc == null) return;
         try {
-            // step1: PROCESSING
             doc.setStatus("PROCESSING");
             documentMapper.updateById(doc);
 
-            // step2: 模拟处理耗时
-            Thread.sleep(2000 + new Random().nextInt(2000));
-
-            // step3: 生成 chunks（优先用真实文件内容，按段落/换行切割）
             String rawText = DOC_RAW_TEXT.remove(documentId);
-            List<ChunkVO> chunks = new ArrayList<>();
-            if (rawText != null && !rawText.isBlank()) {
-                // 按段落切割（连续空行）
-                String[] paragraphs = rawText.split("\\n{2,}");
-                for (int i = 0; i < paragraphs.length; i++) {
-                    String para = paragraphs[i].trim();
-                    if (para.isBlank()) continue;
-                    ChunkVO c = new ChunkVO();
-                    c.setId((long) (documentId * 1000 + i));
-                    c.setDocumentId(documentId);
-                    c.setChunkIndex(i);
-                    c.setContent(para);
-                    c.setTokenCount(para.length() / 2 + 1);
-                    chunks.add(c);
-                }
+            List<String> texts = TextSplitter.split(
+                    rawText == null ? "" : rawText, chunkTokens, chunkOverlap);
+            if (texts.isEmpty()) {
+                texts = List.of(String.format("【%s】（文档内容未能解析）", doc.getName()));
             }
-            // 如果没有内容（如 PDF 占位），生成一条说明
-            if (chunks.isEmpty()) {
-                ChunkVO c = new ChunkVO();
-                c.setId(documentId * 1000);
-                c.setDocumentId(documentId);
-                c.setChunkIndex(0);
-                c.setContent(String.format("【%s】（Mock 模式：文档内容未能解析）", doc.getName()));
-                c.setTokenCount(20);
-                chunks.add(c);
-            }
-            int chunkCount = chunks.size();
-            MOCK_CHUNKS.put(documentId, chunks);
 
-            // step4: 更新状态
-            doc.setChunkCount(chunkCount);
+            List<float[]> vectors = embedTexts(texts);
+            String modelId = resolveEmbeddingModel().getModelId();
+
+            List<ChunkRecord> chunks = new ArrayList<>();
+            for (int i = 0; i < texts.size(); i++) {
+                chunks.add(ChunkRecord.builder()
+                        .documentId(documentId)
+                        .knowledgeBaseId(doc.getKnowledgeBaseId())
+                        .chunkIndex(i)
+                        .content(texts.get(i))
+                        .tokenCount(TextSplitter.estimateTokens(texts.get(i)))
+                        .embedding(vectors.get(i))
+                        .model(modelId)
+                        .build());
+            }
+            chunkStore.saveDocumentChunks(documentId, doc.getKnowledgeBaseId(), chunks);
+
+            doc.setChunkCount(chunks.size());
             doc.setStatus("DONE");
+            doc.setErrorMessage("");
             documentMapper.updateById(doc);
-
-            log.info("文档处理完成 docId={}, chunks={}", documentId, chunkCount);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+            log.info("文档处理完成 docId={}, chunks={}", documentId, chunks.size());
         } catch (Exception e) {
             log.error("文档处理失败 docId={}", documentId, e);
             doc.setStatus("FAILED");
@@ -277,9 +287,64 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         }
     }
 
+    /** 批量向量化，按 batch-size 分批调用，结果与输入顺序一致 */
+    private List<float[]> embedTexts(List<String> texts) {
+        EmbeddingModel model = resolveEmbeddingModel();
+        List<float[]> all = new ArrayList<>();
+        int size = Math.max(1, batchSize);
+        for (int from = 0; from < texts.size(); from += size) {
+            int to = Math.min(from + size, texts.size());
+            List<String> batch = texts.subList(from, to);
+            EmbeddingRequest req = EmbeddingRequest.builder()
+                    .modelId(model.getModelId())
+                    .texts(batch)
+                    .dimensions(dimensions)
+                    .build();
+            EmbeddingResponse resp = model.getAdapter().embed(model.getProvider(), req);
+            if (resp == null || resp.getVectors() == null || resp.getVectors().size() != batch.size()) {
+                throw new IllegalStateException("向量化返回的向量数量与输入不一致");
+            }
+            all.addAll(resp.getVectors());
+        }
+        return all;
+    }
+
+    /** 解析 embedding 模型配置：model-config-id → ModelConfig → Provider → Adapter */
+    private EmbeddingModel resolveEmbeddingModel() {
+        if (embeddingModelConfigId == null || embeddingModelConfigId <= 0) {
+            throw new IllegalStateException("未配置 hify.embedding.model-config-id");
+        }
+        ModelConfig mc = modelConfigMapper.selectById(embeddingModelConfigId);
+        if (mc == null || mc.getEnabled() != 1) {
+            throw new IllegalStateException("embedding 模型配置不存在或已禁用: " + embeddingModelConfigId);
+        }
+        Provider provider = providerMapper.selectById(mc.getProviderId());
+        if (provider == null || provider.getEnabled() != 1) {
+            throw new IllegalStateException("embedding 模型提供商不存在或已禁用");
+        }
+        return new EmbeddingModel(provider, mc.getModelId(), adapterFactory.get(provider.getType()));
+    }
+
     private KnowledgeBase getKbOrThrow(Long id) {
         KnowledgeBase kb = kbMapper.selectById(id);
         if (kb == null) throw new BizException(ErrorCode.KNOWLEDGE_BASE_NOT_FOUND);
         return kb;
+    }
+
+    /** embedding 模型解析结果 */
+    private static class EmbeddingModel {
+        private final Provider provider;
+        private final String modelId;
+        private final ProviderAdapter adapter;
+
+        EmbeddingModel(Provider provider, String modelId, ProviderAdapter adapter) {
+            this.provider = provider;
+            this.modelId = modelId;
+            this.adapter = adapter;
+        }
+
+        Provider getProvider() { return provider; }
+        String getModelId() { return modelId; }
+        ProviderAdapter getAdapter() { return adapter; }
     }
 }

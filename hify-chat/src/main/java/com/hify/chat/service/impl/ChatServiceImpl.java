@@ -23,6 +23,7 @@ import com.hify.agent.entity.AgentTool;
 import com.hify.agent.mapper.AgentToolMapper;
 import com.hify.knowledge.dto.ChunkVO;
 import com.hify.knowledge.service.KnowledgeService;
+import com.hify.mcp.dto.McpToolDetail;
 import com.hify.mcp.entity.McpServer;
 import com.hify.mcp.mapper.McpServerMapper;
 import com.hify.mcp.service.McpService;
@@ -46,6 +47,7 @@ import java.time.Duration;
 import org.slf4j.MDC;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -564,27 +566,43 @@ public class ChatServiceImpl implements ChatService {
             McpServer server = mcpServerMapper.selectById(serverId);
             if (server == null || server.getEnabled() != 1) continue;
             try {
-                List<String> toolNames = mcpService.listTools(serverId);
-                if (toolNames.isEmpty()) {
+                // 优先使用 MCP Server 返回的真实工具定义（description + inputSchema），
+                // 让 LLM 准确理解每个工具的用途与必填参数，避免误判缺参数而拒绝调用
+                List<McpToolDetail> details = mcpService.listToolsDetail(serverId);
+                if (details != null && !details.isEmpty()) {
+                    for (McpToolDetail detail : details) {
+                        Map<String, Object> function = new LinkedHashMap<>();
+                        function.put("name", detail.getName());
+                        function.put("description", (detail.getDescription() == null || detail.getDescription().isBlank())
+                                ? buildToolDescription(detail.getName(), server.getName()) : detail.getDescription());
+                        Map<String, Object> parameters = (detail.getInputSchema() == null || detail.getInputSchema().isEmpty())
+                                ? Map.of("type", "object",
+                                        "properties", Map.of(
+                                                "orderId", Map.of("type", "string", "description", "订单号"),
+                                                "userId", Map.of("type", "string", "description", "用户ID")))
+                                : detail.getInputSchema();
+                        function.put("parameters", parameters);
+                        schemas.add(Map.of("type", "function", "function", function));
+                    }
+                } else {
                     // 连不上时 fallback：使用 server 名称推断工具列表
-                    toolNames = buildFallbackToolNames(server.getName());
+                    List<String> toolNames = buildFallbackToolNames(server.getName());
                     log.info("[MCP] Server {} 无法连接，使用 fallback 工具列表: {}", server.getName(), toolNames);
-                }
-                for (String toolName : toolNames) {
-                    schemas.add(Map.of(
-                            "type", "function",
-                            "function", Map.of(
-                                    "name", toolName,
-                                    "description", buildToolDescription(toolName, server.getName()),
-                                    "parameters", Map.of(
-                                            "type", "object",
-                                            "properties", Map.of(
-                                                    "orderId", Map.of("type", "string", "description", "订单号"),
-                                                    "userId", Map.of("type", "string", "description", "用户ID")
-                                            )
-                                    )
-                            )
-                    ));
+                    for (String toolName : toolNames) {
+                        schemas.add(Map.of(
+                                "type", "function",
+                                "function", Map.of(
+                                        "name", toolName,
+                                        "description", buildToolDescription(toolName, server.getName()),
+                                        "parameters", Map.of(
+                                                "type", "object",
+                                                "properties", Map.of(
+                                                        "orderId", Map.of("type", "string", "description", "订单号"),
+                                                        "userId", Map.of("type", "string", "description", "用户ID"))
+                                        )
+                                )
+                        ));
+                    }
                 }
             } catch (Exception e) {
                 log.warn("[MCP] 加载工具列表失败 serverId={}: {}", serverId, e.getMessage());

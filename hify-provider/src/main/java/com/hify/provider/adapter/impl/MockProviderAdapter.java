@@ -5,6 +5,8 @@ import com.hify.provider.dto.ChatMessage;
 import com.hify.provider.dto.ChatRequest;
 import com.hify.provider.dto.ChatResponse;
 import com.hify.provider.dto.ConnectionTestResult;
+import com.hify.provider.dto.EmbeddingRequest;
+import com.hify.provider.dto.EmbeddingResponse;
 import com.hify.provider.entity.Provider;
 import okhttp3.OkHttpClient;
 import org.springframework.context.annotation.Profile;
@@ -54,6 +56,22 @@ public class MockProviderAdapter implements ProviderAdapter {
         }
         String reply = buildReply(request);
         return ChatResponse.of(reply, "stop", reply.length() / 2);
+    }
+
+    @Override
+    public EmbeddingResponse embed(Provider provider, EmbeddingRequest request) {
+        // mock profile：生成确定性的伪向量，保证链路可跑（不可用于真实相似度）
+        int dim = request.getDimensions() != null ? request.getDimensions() : 8;
+        List<float[]> vectors = new java.util.ArrayList<>();
+        for (String text : request.getTexts()) {
+            float[] vec = new float[dim];
+            int hash = text == null ? 0 : text.hashCode();
+            for (int i = 0; i < dim; i++) {
+                vec[i] = (float) Math.sin(hash * 0.001 + i);
+            }
+            vectors.add(vec);
+        }
+        return EmbeddingResponse.of(vectors, request.getTexts().size());
     }
 
     @Override

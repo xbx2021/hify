@@ -33,6 +33,10 @@
 
         <!-- Dependency versions -->
         <spring-boot.version>3.2.3</spring-boot.version>
+        <!-- MCP SDK 1.1.1 依赖 Jackson 3.x，其 databind 需要 jackson-annotations 2.20
+             （JsonProperty.isRequired() 返回 OptBoolean）。Spring Boot 3.2.3 默认 2.15.4
+             会导致 MCP 客户端初始化抛 NoSuchMethodError，故显式升级注解版本 -->
+        <jackson-annotations.version>2.20</jackson-annotations.version>
         <mybatis-plus.version>3.5.9</mybatis-plus.version>
         <mysql-connector.version>8.3.0</mysql-connector.version>
         <resilience4j.version>2.2.0</resilience4j.version>
@@ -52,6 +56,14 @@
                 <version>${spring-boot.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
+            </dependency>
+
+            <!-- 覆盖 Spring Boot BOM 的 jackson-annotations 2.15.4：
+                 MCP SDK 1.1.1（Jackson 3.x）序列化初始化请求时需要 2.20 的注解 API -->
+            <dependency>
+                <groupId>com.fasterxml.jackson.core</groupId>
+                <artifactId>jackson-annotations</artifactId>
+                <version>${jackson-annotations.version}</version>
             </dependency>
 
             <!-- MyBatis-Plus -->
