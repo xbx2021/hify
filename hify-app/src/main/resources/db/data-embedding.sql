@@ -11,7 +11,7 @@ VALUES (
     'aliyun-bailian-embedding',
     'OPENAI_COMPATIBLE',
     'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    '{"api_key": "sk-ws-H.XEHMMEL.Kumo.MEUCIQD-FVO82jCuW8IrcjzeBSqC8ayEkzh6TS5kJX2dBvhWvwIgQID0aUYcQXMhgyGT-pdlGOP_QYLNbwbG5siAvkLRC3g"}',  -- 后续替换为真实 api_key
+    '{"api_key": "api_key',  -- 后续替换为真实 api_key
     '阿里百炼 text-embedding-v4 向量化专用',
     1, 0, NOW(), NOW()
 );
